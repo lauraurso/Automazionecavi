@@ -46,13 +46,67 @@ Si apre semplicemente con doppio click / drag in Chrome (`file://`), non serve u
 ## Generazione Word
 
 - Solo in modalità singolo file (non nel confronto tra due file).
-- Ogni device diventa un sottoparagrafo di stile `Titolo2` (Heading 2) dentro il capitolo 8
-  (`WORD_CHAPTER_NUMBER`) del template, con il nome del device come titolo.
-- `insertIntoChapterByNumber()` individua il capitolo contando i paragrafi di stile
+- Il capitolo 8 (`WORD_CHAPTER_NUMBER`) del template contiene già, per costruzione, **una
+  tabella "operazione"** (righe N°OP / materiali / attrezzatura / competenza operatore). La
+  **prima riga** ha una cella grande e vuota (larghezza ~6573 dxa, estesa su 3 colonne e
+  unita verticalmente con la riga sotto, accanto a "N°OP") che fa da campo descrizione
+  operazione. Questa tabella **non va mai fatta sparire**: è il contenitore che il tool deve
+  riusare, non un placeholder da buttare.
+- `findOperationTableTemplate()` individua il capitolo contando i paragrafi di stile
   `Titolo1`, **escludendo "SOMMARIO"** (l'indice è anch'esso in stile Titolo1 ma non è un
-  capitolo reale — bug trovato e corretto, altrimenti la numerazione si sfasa di uno).
-- Il documento generato va scaricato con un click ("Genera e scarica Word"); dopo
-  l'apertura in Word conviene aggiornare il sommario (tasto destro → Aggiorna campo).
+  capitolo reale — bug trovato e corretto, altrimenti la numerazione si sfasa di uno), poi
+  estrae la prima (unica) `<w:tbl>` di quel capitolo.
+- Per ogni device/sezione (device raggruppati, "Altri cavi", "Potential-only")
+  `buildDocxSectionsXml(d, tableXml, sheetName, chapterNumber)` genera **un titolo di livello
+  2** (`titolo2Xml()`, stile `Titolo2` = Heading 2, col nome del device) **seguito da una
+  copia della tabella**. In ogni copia:
+  - **Numero operazione N°OP**: `fillOpNumberCellXml()` sostituisce il valore della cella
+    sotto "N°OP" (nel template "Par.8"/"0010") con `opNumberFor(chapterNumber, paraIndex)` =
+    capitolo a 2 cifre + `-` + (indice paragrafo × 10) a 4 cifre. Quindi il paragrafo 8.1 →
+    `08-0010`, l'8.2 → `08-0020`, ecc. La cella è individuata dal testo "Par.".
+  - **Riquadro descrizione** (cella vuota più larga della **prima riga**, trovata
+    dinamicamente come la `<w:tc>` senza testo con `w:tcW` massimo — nel template è quella da
+    ~6573 dxa accanto a N°OP): `fillFirstRowLargestCellXml()` vi inserisce, nell'ordine:
+    1) **"Applicabilità: CASSA &lt;foglio&gt;"** in grassetto e blu brand `#2850F0`
+       (`applicabilityParaXml()`), dove `<foglio>` è il **nome dello sheet Excel selezionato**
+       (catturato in `lastRender.sheet1/sheet2` al momento dell'analisi);
+    2) una **riga vuota** di stacco;
+    3) i cavi come **elenco puntato** (`bulletParaXml()`, stile `Paragrafoelenco` + `numId 1`
+       = pallino tondo del template), **un pallino per cavo**, con il **nome del cavo (ID) in
+       grassetto** e le eventuali righe di dettaglio (campi modificati / caratteristiche del
+       cavo aggiunto) a capo sotto lo stesso pallino.
+  - Si conserva il `<w:tcPr>` originale del riquadro (larghezza, gridSpan, merge verticale,
+    bordi) portando solo l'allineamento verticale da "center" a "top".
+  - **Codici materiale (DTR)**: `collectDtrCounts()` cerca nei cavi del paragrafo i codici tipo
+    `DTR...` (nel valore NUOVO dei campi cambiati e nelle caratteristiche del cavo aggiunto) e
+    li conta; `fillMaterialRowsXml()` li scrive uno per riga nella colonna **Cod.** e la
+    relativa quantità nella colonna **Q.tà** delle righe materiali (individua l'header
+    "Cod./Q.tà" per gli indici di colonna, usa le righe vuote sotto e **ne clona di nuove** se
+    i codici sono più delle righe disponibili). La colonna "Materiale" resta da compilare.
+  - **Compressione**: `compressLastRowXml()` porta l'altezza dell'ultima riga della tabella
+    (il grande riquadro ~6195 dxa ormai inutilizzato) a un minimo (340), così ogni tabella
+    sta in una pagina.
+  - Le altre righe/celle non citate (attrezzatura, OnC, ecc.) restano vuote da compilare a mano.
+- **Ogni paragrafo su una nuova pagina**: il titolo `Titolo2` dei device dal 2º in poi ha
+  `<w:pageBreakBefore/>` (il 1º resta sotto il titolo del capitolo, che è già a inizio pagina).
+- **Tabella riepilogo materiali (paragrafo 3.1 "Materiali")**: `buildDocxSectionsXml()`
+  restituisce `{sectionsXml, dtrTotals}`, dove `dtrTotals` somma le quantità di ogni DTR su
+  **tutti** i paragrafi del cap. 8 (nota: un cavo che collega due device compare in entrambi
+  i paragrafi, quindi il suo DTR viene contato in entrambi — il totale è la somma di ciò che
+  si vede in ogni paragrafo, come richiesto). Dopo aver sostituito il cap. 8, il generatore
+  trova la tabella del paragrafo 3.1 con `findChapterParagraphTable(docXml, 3, 1)`
+  (`WORD_MATERIALS_CHAPTER`/`WORD_MATERIALS_PARA`) e la riempie con lo **stesso**
+  `fillMaterialRowsXml()`: un DTR per riga in **Cod.**, il totale in **Q. tà** (l'header lì è
+  "Q. tà" con lo spazio: il riconoscimento colonne normalizza spazi/punti/accenti). La
+  sostituzione del cap. 8 (offset alti) va fatta **prima**, così gli offset del cap. 3
+  (che viene prima nel documento) restano validi.
+- La prima sezione (titolo + tabella) prende **esattamente il posto** della tabella originale
+  del template (non se ne aggiunge una in più); le sezioni successive seguono di fila. Il
+  paragrafo Titolo2 che apre ogni sezione fa anche da separatore tra le tabelle (senza un
+  paragrafo in mezzo Word fonde visivamente due tabelle adiacenti).
+- Il documento generato va scaricato con un click ("Genera e scarica Word"). I nomi dei device
+  sono veri heading di livello 2: dopo l'apertura in Word conviene aggiornare il sommario
+  (tasto destro → Aggiorna campo) perché li includa.
 
 ## Note operative / vincoli tecnici
 

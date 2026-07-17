@@ -185,7 +185,7 @@
 <div class="card word-card">
   <div class="word-text">
     <h2>Genera istruzione operativa (Word)</h2>
-    <div class="word-status" id="wordStatus">Carica un solo file cavi e premi "Analizza" per abilitare la generazione. Ogni device diventera' un sottoparagrafo di livello 2 nel capitolo 8 del template.</div>
+    <div class="word-status" id="wordStatus">Carica un solo file cavi e premi "Analizza" per abilitare la generazione. Per ogni device (che inizia in una nuova pagina): un titolo di livello 2 col nome del device e una tabella operazione clonata dal template (N°OP 08-00x0, "Applicabilità: CASSA &lt;foglio&gt;" e i cavi a elenco puntato nel riquadro della prima riga, codici DTR con quantità nelle righe materiali), nel capitolo 8.</div>
   </div>
   <button id="generateWordBtn" disabled>Genera e scarica Word</button>
 </div>
@@ -210,6 +210,9 @@ const HEADER_MAP = {
 
 const IGNORED_DIFF_HEADERS = ['fm', 'from term short code', 'to term short code'];
 const WORD_CHAPTER_NUMBER = 8;
+// Tabella riepilogo materiali: paragrafo 3.1 ("Materiali") del template.
+const WORD_MATERIALS_CHAPTER = 3;
+const WORD_MATERIALS_PARA = 1;
 
 const state = {
   file1: {workbook:null, name:null},
@@ -642,7 +645,9 @@ document.getElementById('compareBtn').addEventListener('click', () => {
     return;
   }
 
-  lastRender = { hasFile1, hasFile2, d1, d2, name1: state.file1.name, name2: state.file2.name };
+  const sheet1 = hasFile1 ? document.getElementById('sheetSelect1').value : null;
+  const sheet2 = hasFile2 ? document.getElementById('sheetSelect2').value : null;
+  lastRender = { hasFile1, hasFile2, d1, d2, name1: state.file1.name, name2: state.file2.name, sheet1, sheet2 };
   renderResultsFromData();
   updateWordUi();
 });
@@ -665,24 +670,11 @@ function updateWordUi(){
     return;
   }
   btn.disabled = false;
-  status.textContent = "Pronto: la generazione inserira' un sottoparagrafo per device nel capitolo " + WORD_CHAPTER_NUMBER + " del template.";
+  status.textContent = "Pronto: per ogni device (in pagina nuova) un titolo di livello 2 e una copia della tabella del capitolo " + WORD_CHAPTER_NUMBER + " (N°OP 08-00x0, applicabilità e cavi a elenco nel riquadro, codici DTR con quantità nelle righe materiali). I DTR vengono riepilogati con i totali nella tabella del paragrafo 3.1.";
 }
 
 function xmlEscape(s){
   return (s===undefined||s===null?'':s.toString()).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-}
-
-function titolo2Xml(text){
-  return `<w:p><w:pPr><w:pStyle w:val="Titolo2"/></w:pPr><w:r><w:t xml:space="preserve">${xmlEscape(text)}</w:t></w:r></w:p>`;
-}
-
-function bodyParaXml(lines){
-  const parts = [];
-  lines.forEach((line, i) => {
-    if (i > 0) parts.push('<w:br/>');
-    parts.push(`<w:t xml:space="preserve">${xmlEscape(line)}</w:t>`);
-  });
-  return `<w:p><w:r>${parts.join('')}</w:r></w:p>`;
 }
 
 // Decodifica il template incorporato (base64, vedi template_data.js) in un
@@ -695,60 +687,11 @@ function base64ToArrayBuffer(base64){
   return bytes.buffer;
 }
 
-// Costruisce l'XML dei sottoparagrafi (uno per device, piu' "Altri cavi" e
-// "Potential"), riusando la stessa logica di raggruppamento della vista HTML.
-function buildDocxSectionsXml(d){
-  const {dFiltered, potentialOnlyIds} = splitPotentialOnly(d);
-  const {groups, others} = buildDeviceGroups(dFiltered, 'all');
-  const deviceNames = Object.keys(groups).sort((a,b) => groups[b].length - groups[a].length || a.localeCompare(b));
-
-  let xml = '';
-  deviceNames.forEach(dev => {
-    xml += titolo2Xml(dev);
-    groups[dev].forEach(g => {
-      const dirLabel = g.dir==='out' ? 'to' : 'from';
-      const verso = g.dir==='out' ? 'verso' : 'da';
-      const lines = [`${g.id} [${dirLabel}] — ${g.item.label}: pin ${g.pinSelf} ${verso} ${g.partner} ${g.pinPartner}`];
-      if (g.item.modType === 'mov' && g.item.changedFields.length){
-        g.item.changedFields.forEach(f => lines.push(`   - ${f.col}: ${f.oldVal || '—'} -> ${f.newVal || '—'}`));
-      } else if (g.item.modType === 'add' && g.item.extra.length){
-        g.item.extra.forEach(ex => lines.push(`   - ${ex.label}: ${ex.value || '—'}`));
-      }
-      xml += bodyParaXml(lines);
-    });
-  });
-
-  if (others.length){
-    xml += titolo2Xml('Altri cavi');
-    others.sort().forEach(id => {
-      const item = d[id];
-      const lines = [`${id} — ${item.label}: ${item.text.replace(/^[^:]+:\s*/,'')}`];
-      if (item.modType === 'mov' && item.changedFields.length){
-        item.changedFields.forEach(f => lines.push(`   - ${f.col}: ${f.oldVal || '—'} -> ${f.newVal || '—'}`));
-      } else if (item.modType === 'add' && item.extra.length){
-        item.extra.forEach(ex => lines.push(`   - ${ex.label}: ${ex.value || '—'}`));
-      }
-      xml += bodyParaXml(lines);
-    });
-  }
-
-  if (potentialOnlyIds.length){
-    xml += titolo2Xml('Cavi con sola variazione di Potential (non rilevanti)');
-    potentialOnlyIds.sort().forEach(id => {
-      const f = d[id].changedFields[0];
-      xml += bodyParaXml([`${id}: Potential ${f.oldVal || '—'} -> ${f.newVal || '—'}`]);
-    });
-  }
-
-  return xml;
-}
-
-// Individua l'N-esimo paragrafo di stile Titolo1 (capitolo) nel document.xml
-// e inserisce newParagraphsXml subito prima del capitolo successivo (o in
-// fondo al documento se e' l'ultimo capitolo). "SOMMARIO" (l'indice) e'
-// anch'esso in stile Titolo1 ma non e' un vero capitolo: va escluso dal
-// conteggio, altrimenti la numerazione dei capitoli reali si sfasa di uno.
-function insertIntoChapterByNumber(documentXml, chapterNumber, newParagraphsXml){
+// Individua, dentro il capitolo N-esimo di stile Titolo1 (escludendo
+// "SOMMARIO", che e' anch'esso Titolo1 ma non e' un vero capitolo), la
+// tabella "operazione" del template (N.OP / materiali / attrezzatura). E' la
+// tabella che verra' clonata una volta per ogni device/sezione.
+function findOperationTableTemplate(documentXml, chapterNumber){
   const paraRe = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
   const paras = [];
   let m;
@@ -767,9 +710,333 @@ function insertIntoChapterByNumber(documentXml, chapterNumber, newParagraphsXml)
     throw new Error(`Il template ha solo ${titolo1Indices.length} capitoli reali di primo livello: non trovo il capitolo ${chapterNumber}.`);
   }
 
+  const chapterStart = paras[titolo1Indices[chapterNumber - 1]].start;
   const nextChapterParaIdx = titolo1Indices[chapterNumber]; // undefined se e' l'ultimo capitolo
-  const insertPos = (nextChapterParaIdx !== undefined) ? paras[nextChapterParaIdx].start : documentXml.length;
-  return documentXml.slice(0, insertPos) + newParagraphsXml + documentXml.slice(insertPos);
+  const chapterEnd = (nextChapterParaIdx !== undefined) ? paras[nextChapterParaIdx].start : documentXml.length;
+  const chapterSlice = documentXml.slice(chapterStart, chapterEnd);
+
+  const tblStartRel = chapterSlice.indexOf('<w:tbl>');
+  if (tblStartRel === -1){
+    throw new Error(`Non trovo nessuna tabella nel capitolo ${chapterNumber} del template.`);
+  }
+  const tblEndRel = chapterSlice.indexOf('</w:tbl>', tblStartRel) + '</w:tbl>'.length;
+
+  return {
+    tableXml: chapterSlice.slice(tblStartRel, tblEndRel),
+    tableStart: chapterStart + tblStartRel,
+    tableEnd: chapterStart + tblEndRel
+  };
+}
+
+// Individua la tabella del sottoparagrafo (Titolo2) N-esimo del capitolo
+// (Titolo1) M-esimo — es. capitolo 3, paragrafo 1 = 3.1 "Materiali". Ritorna
+// {tableXml, tableStart, tableEnd} in offset assoluti, o null se non la trova.
+function findChapterParagraphTable(documentXml, chapterNumber, subParaIndex){
+  const paraRe = /<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g;
+  const paras = [];
+  let m;
+  while ((m = paraRe.exec(documentXml)) !== null) paras.push({xml:m[0], start:m.index, end:m.index+m[0].length});
+  const styleOf = (p) => { const mm = /<w:pStyle w:val="([^"]+)"/.exec(p); return mm ? mm[1] : null; };
+  const textOf = (p) => (p.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || []).map(x => x.replace(/<[^>]+>/g, '')).join('').trim().toLowerCase();
+
+  const titolo1Indices = [];
+  paras.forEach((p,i) => { if (styleOf(p.xml) === 'Titolo1' && textOf(p.xml) !== 'sommario') titolo1Indices.push(i); });
+  if (titolo1Indices.length < chapterNumber) return null;
+
+  const chapStartIdx = titolo1Indices[chapterNumber - 1];
+  const chapEndIdx = (titolo1Indices[chapterNumber] !== undefined) ? titolo1Indices[chapterNumber] : paras.length;
+
+  // Titolo2 dentro il capitolo, in ordine
+  const subIndices = [];
+  for (let i = chapStartIdx + 1; i < chapEndIdx; i++){
+    if (styleOf(paras[i].xml) === 'Titolo2') subIndices.push(i);
+  }
+  if (subIndices.length < subParaIndex) return null;
+
+  const subStart = paras[subIndices[subParaIndex - 1]].start;
+  const subEnd = (subIndices[subParaIndex] !== undefined) ? paras[subIndices[subParaIndex]].start : paras[chapEndIdx - 1].end;
+  const slice = documentXml.slice(subStart, subEnd);
+
+  const tblStartRel = slice.indexOf('<w:tbl>');
+  if (tblStartRel === -1) return null;
+  const tblEndRel = slice.indexOf('</w:tbl>', tblStartRel) + '</w:tbl>'.length;
+  return {
+    tableXml: slice.slice(tblStartRel, tblEndRel),
+    tableStart: subStart + tblStartRel,
+    tableEnd: subStart + tblEndRel
+  };
+}
+
+// Titolo di livello 2 (Heading 2, stile "Titolo2" del template): compare
+// prima di ogni tabella e riporta il nome del device. Essendo un vero stile
+// heading, Word lo include nella navigazione e nel sommario. Con pageBreak=true
+// il paragrafo inizia in una nuova pagina (usato per staccare i device).
+function titolo2Xml(text, pageBreak){
+  const pb = pageBreak ? '<w:pageBreakBefore/>' : '';
+  return `<w:p><w:pPr><w:pStyle w:val="Titolo2"/>${pb}</w:pPr><w:r><w:t xml:space="preserve">${xmlEscape(text)}</w:t></w:r></w:p>`;
+}
+
+// rPr delle celle del corpo tabella (font Alstom, 9pt). Tre varianti: normale,
+// grassetto (nome del cavo) e "applicabilita'" (grassetto + blu brand #2850F0).
+const CELL_RPR       = '<w:rPr><w:rFonts w:ascii="Alstom" w:eastAsia="Times New Roman" w:hAnsi="Alstom" w:cs="Times New Roman"/><w:snapToGrid w:val="0"/><w:color w:val="000000"/><w:sz w:val="18"/><w:szCs w:val="18"/><w:lang w:val="it-IT" w:eastAsia="it-IT"/></w:rPr>';
+const CELL_RPR_BOLD  = '<w:rPr><w:rFonts w:ascii="Alstom" w:eastAsia="Times New Roman" w:hAnsi="Alstom" w:cs="Times New Roman"/><w:b/><w:snapToGrid w:val="0"/><w:color w:val="000000"/><w:sz w:val="18"/><w:szCs w:val="18"/><w:lang w:val="it-IT" w:eastAsia="it-IT"/></w:rPr>';
+const APPLIC_RPR     = '<w:rPr><w:rFonts w:ascii="Alstom" w:eastAsia="Times New Roman" w:hAnsi="Alstom" w:cs="Times New Roman"/><w:b/><w:snapToGrid w:val="0"/><w:color w:val="2850F0"/><w:sz w:val="18"/><w:szCs w:val="18"/><w:lang w:val="it-IT" w:eastAsia="it-IT"/></w:rPr>';
+
+// Prima riga del riquadro: "Applicabilita': CASSA <foglio>", grassetto e blu.
+function applicabilityParaXml(sheetName){
+  return `<w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto"/><w:jc w:val="left"/>${APPLIC_RPR}</w:pPr><w:r>${APPLIC_RPR}<w:t xml:space="preserve">Applicabilità: CASSA ${xmlEscape(sheetName)}</w:t></w:r></w:p>`;
+}
+
+// Riga di spazio tra l'applicabilita' e l'elenco dei cavi.
+const BLANK_PARA = '<w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto"/></w:pPr></w:p>';
+
+// Un cavo = un punto elenco (stile "Paragrafoelenco" + numId 1 = pallino tondo
+// del template). Il nome del cavo e' in grassetto; il resto della descrizione
+// segue normale, e le eventuali righe di dettaglio vanno a capo sotto lo stesso
+// punto (soft break, restano rientrate sotto il pallino).
+function bulletParaXml(name, rest, details){
+  let runs = `<w:r>${CELL_RPR_BOLD}<w:t xml:space="preserve">${xmlEscape(name)}</w:t></w:r>`;
+  if (rest) runs += `<w:r>${CELL_RPR}<w:t xml:space="preserve">${xmlEscape(rest)}</w:t></w:r>`;
+  (details || []).forEach(dt => {
+    runs += `<w:r>${CELL_RPR}<w:br/><w:t xml:space="preserve">${xmlEscape(dt)}</w:t></w:r>`;
+  });
+  return `<w:p><w:pPr><w:pStyle w:val="Paragrafoelenco"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:line="240" w:lineRule="auto"/>${CELL_RPR}</w:pPr>${runs}</w:p>`;
+}
+
+// Inserisce i paragrafi gia' pronti nel riquadro piu' grande e vuoto della
+// PRIMA riga della tabella (nel template aziendale e' la cella larga ~6573 dxa
+// che si estende su 3 colonne, accanto a "N°OP" — il campo descrizione
+// operazione). La cella e' individuata dinamicamente come la <w:tc> vuota di
+// larghezza (w:tcW) massima nella prima riga, cosi' il codice regge anche
+// piccole variazioni del template. Si conserva il <w:tcPr> originale (larghezza,
+// span, merge verticale, bordi) e si sostituiscono solo i paragrafi interni.
+function fillFirstRowLargestCellXml(tableXml, innerParasXml){
+  const trMatch = /<w:tr\b[\s\S]*?<\/w:tr>/.exec(tableXml);
+  if (!trMatch) throw new Error('La tabella del template non ha righe.');
+  const rowStart = trMatch.index;
+  const rowXml = trMatch[0];
+
+  const tcRe = /<w:tc>[\s\S]*?<\/w:tc>/g;
+  let best = null, mm;
+  while ((mm = tcRe.exec(rowXml)) !== null){
+    const cellXml = mm[0];
+    const text = (cellXml.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || []).map(x => x.replace(/<[^>]+>/g, '')).join('').trim();
+    if (text !== '') continue; // salta le celle gia' compilate (N°OP, SRIL...)
+    const w = parseInt((/<w:tcW w:w="(\d+)"/.exec(cellXml) || [])[1] || '0', 10);
+    if (!best || w > best.w) best = {w, start: mm.index, end: mm.index + cellXml.length, xml: cellXml};
+  }
+  if (!best) throw new Error('Non trovo una cella libera nella prima riga della tabella del template.');
+
+  const tcPrMatch = /<w:tcPr>[\s\S]*?<\/w:tcPr>/.exec(best.xml);
+  const tcPr = tcPrMatch ? tcPrMatch[0].replace('<w:vAlign w:val="center"/>', '<w:vAlign w:val="top"/>') : '';
+
+  const newCell = `<w:tc>${tcPr}${innerParasXml || '<w:p/>'}</w:tc>`;
+  const newRowXml = rowXml.slice(0, best.start) + newCell + rowXml.slice(best.end);
+  return tableXml.slice(0, rowStart) + newRowXml + tableXml.slice(rowStart + rowXml.length);
+}
+
+// Sostituisce il valore della cella sotto "N°OP" (nel template "Par.8" + "0010")
+// con il numero operazione calcolato dal numero di paragrafo, es. "08-0010" per
+// il paragrafo 8.1, "08-0020" per l'8.2, ecc. Individua la cella dal testo
+// "Par."; se il template cambia e non la trova, non blocca la generazione.
+function fillOpNumberCellXml(tableXml, opText){
+  const tcRe = /<w:tc>[\s\S]*?<\/w:tc>/g;
+  let mm, target = null;
+  while ((mm = tcRe.exec(tableXml)) !== null){
+    const text = (mm[0].match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || []).map(x => x.replace(/<[^>]+>/g, '')).join('');
+    if (/Par\./.test(text)){ target = {start: mm.index, end: mm.index + mm[0].length, xml: mm[0]}; break; }
+  }
+  if (!target) return tableXml;
+
+  const tcPr = (/<w:tcPr>[\s\S]*?<\/w:tcPr>/.exec(target.xml) || [''])[0];
+  const opRPr = '<w:rPr><w:rFonts w:ascii="Alstom" w:hAnsi="Alstom"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr>';
+  const para = `<w:p><w:pPr><w:jc w:val="center"/>${opRPr}</w:pPr><w:r>${opRPr}<w:t xml:space="preserve">${xmlEscape(opText)}</w:t></w:r></w:p>`;
+  const newCell = `<w:tc>${tcPr}${para}</w:tc>`;
+  return tableXml.slice(0, target.start) + newCell + tableXml.slice(target.end);
+}
+
+// Numero operazione dal numero di paragrafo: capitolo a 2 cifre + "-" + (indice
+// paragrafo * 10) a 4 cifre. Es. cap. 8, paragrafo 1 -> "08-0010"; paragrafo 2
+// -> "08-0020".
+function opNumberFor(chapterNumber, paraIndex){
+  return `${String(chapterNumber).padStart(2,'0')}-${String(paraIndex*10).padStart(4,'0')}`;
+}
+
+// Cerca i codici materiale (tipicamente "DTR...") inseriti nella modifica dei
+// cavi di un paragrafo e li conta. Scandisce il valore NUOVO dei campi cambiati
+// (cavi modificati) e le caratteristiche del cavo aggiunto. Restituisce un
+// array {code, qty} in ordine di prima comparsa, con qty = numero di occorrenze
+// nel paragrafo.
+function collectDtrCounts(items){
+  const dtrRe = /DTR[A-Za-z0-9._/\-]*/g;
+  const order = [], counts = {};
+  const scan = (v) => {
+    const found = String(v==null?'':v).match(dtrRe);
+    if (found) found.forEach(c => { if (!(c in counts)){ counts[c]=0; order.push(c); } counts[c]++; });
+  };
+  items.forEach(it => {
+    if (it.modType === 'mov' && it.changedFields) it.changedFields.forEach(f => scan(f.newVal));
+    else if (it.modType === 'add' && it.extra) it.extra.forEach(ex => scan(ex.value));
+  });
+  return order.map(c => ({code: c, qty: counts[c]}));
+}
+
+// Scrive i codici materiale nella tabella: un codice per riga nella colonna
+// "Cod." e la relativa quantita' nella colonna "Q.tà". Individua la riga di
+// intestazione (quella con "Cod." e "Q.tà") per ricavare gli indici di colonna,
+// poi usa le righe vuote sotto; se i codici sono piu' delle righe disponibili,
+// clona una riga vuota. Se il template cambia e non trova l'intestazione, non
+// blocca la generazione.
+function fillMaterialRowsXml(tableXml, codeCounts){
+  if (!codeCounts.length) return tableXml;
+
+  const rowRe = /<w:tr\b[\s\S]*?<\/w:tr>/g;
+  const rows = []; let m;
+  while ((m = rowRe.exec(tableXml)) !== null) rows.push({xml:m[0], start:m.index, end:m.index+m[0].length});
+
+  const cellTexts = (rowXml) => (rowXml.match(/<w:tc>[\s\S]*?<\/w:tc>/g) || [])
+    .map(c => (c.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || []).map(x => x.replace(/<[^>]+>/g, '')).join('').trim());
+
+  // Normalizza l'intestazione ignorando spazi, punti e accenti: cosi' riconosce
+  // sia "Cod."/"Q.tà" (cap. 8) sia "Cod."/"Q. tà" (cap. 3 "Materiali").
+  const norm = (s) => s.toLowerCase().replace(/[.\s]/g,'').replace(/[àáâ]/g,'a');
+  let H = -1, codIdx = -1, qtaIdx = -1;
+  for (let i = 0; i < rows.length; i++){
+    const texts = cellTexts(rows[i].xml);
+    const ci = texts.findIndex(x => norm(x) === 'cod');
+    const qi = texts.findIndex(x => norm(x) === 'qta');
+    if (ci !== -1 && qi !== -1){ H = i; codIdx = ci; qtaIdx = qi; break; }
+  }
+  if (H === -1) return tableXml;
+
+  const isEmptyRow = (rowXml) => {
+    const texts = cellTexts(rowXml);
+    return texts.length > Math.max(codIdx, qtaIdx) && texts.every(t => t === '');
+  };
+  const matStart = H + 1;
+  let matEnd = matStart;
+  while (matEnd < rows.length && isEmptyRow(rows[matEnd].xml)) matEnd++;
+  const materialRows = rows.slice(matStart, matEnd);
+  if (!materialRows.length) return tableXml;
+  const emptyTemplate = materialRows[0].xml;
+
+  const setCell = (rowXml, cellIdx, text) => {
+    const cells = rowXml.match(/<w:tc>[\s\S]*?<\/w:tc>/g) || [];
+    if (cellIdx >= cells.length) return rowXml;
+    const cell = cells[cellIdx];
+    const rpr = (/<w:pPr>[\s\S]*?(<w:rPr>[\s\S]*?<\/w:rPr>)[\s\S]*?<\/w:pPr>/.exec(cell) || [])[1] || '';
+    const run = `<w:r>${rpr}<w:t xml:space="preserve">${xmlEscape(text)}</w:t></w:r>`;
+    const newCell = cell.replace('</w:p>', run + '</w:p>');
+    return rowXml.replace(cell, newCell);
+  };
+
+  const filled = [];
+  codeCounts.forEach((cc, i) => {
+    let rowXml = (i < materialRows.length) ? materialRows[i].xml : emptyTemplate;
+    rowXml = setCell(rowXml, codIdx, cc.code);
+    rowXml = setCell(rowXml, qtaIdx, String(cc.qty));
+    filled.push(rowXml);
+  });
+  for (let i = codeCounts.length; i < materialRows.length; i++) filled.push(materialRows[i].xml);
+
+  const prefixEnd = rows[matStart].start;
+  const suffixStart = (matEnd < rows.length) ? rows[matEnd].start : tableXml.lastIndexOf('</w:tbl>');
+  return tableXml.slice(0, prefixEnd) + filled.join('') + tableXml.slice(suffixStart);
+}
+
+// Comprime l'ultima riga della tabella (nel template il grande riquadro alto
+// ~6195 dxa, ormai inutilizzato) portandone l'altezza a un valore minimo, cosi'
+// ogni paragrafo/tabella sta comodamente in una pagina.
+function compressLastRowXml(tableXml){
+  const rowRe = /<w:tr\b[\s\S]*?<\/w:tr>/g;
+  let m, last = null;
+  while ((m = rowRe.exec(tableXml)) !== null) last = {start:m.index, end:m.index+m[0].length, xml:m[0]};
+  if (!last) return tableXml;
+  const newRow = last.xml.replace(/<w:trHeight w:val="\d+"([^\/]*)\/>/, '<w:trHeight w:val="340"$1/>');
+  return tableXml.slice(0, last.start) + newRow + tableXml.slice(last.end);
+}
+
+// Costruisce, per ciascun device (piu' "Altri cavi" e "Potential"), un titolo
+// di livello 2 col nome del device seguito da una copia della tabella
+// "operazione" del template: numero operazione (08-00x0) nella cella N°OP, e nel
+// riquadro grande della prima riga "Applicabilita': CASSA <foglio>" seguita
+// dall'elenco puntato dei cavi. Riusa la logica di raggruppamento della vista
+// HTML. La prima sezione prende il posto della tabella originale del template.
+function buildDocxSectionsXml(d, templateTableXml, sheetName, chapterNumber){
+  const {dFiltered, potentialOnlyIds} = splitPotentialOnly(d);
+  const {groups, others} = buildDeviceGroups(dFiltered, 'all');
+  const deviceNames = Object.keys(groups).sort((a,b) => groups[b].length - groups[a].length || a.localeCompare(b));
+
+  const sections = [];
+  let paraIndex = 0;
+
+  // Totali DTR aggregati su tutti i paragrafi (per la tabella riepilogo 3.1).
+  const dtrOrder = [], dtrSum = {};
+
+  const makeSection = (title, bulletsXml, codeCounts) => {
+    paraIndex += 1;
+    (codeCounts || []).forEach(cc => {
+      if (!(cc.code in dtrSum)){ dtrSum[cc.code] = 0; dtrOrder.push(cc.code); }
+      dtrSum[cc.code] += cc.qty;
+    });
+    let table = fillOpNumberCellXml(templateTableXml, opNumberFor(chapterNumber, paraIndex));
+    table = fillMaterialRowsXml(table, codeCounts || []);
+    const inner = applicabilityParaXml(sheetName) + BLANK_PARA + bulletsXml;
+    table = fillFirstRowLargestCellXml(table, inner);
+    table = compressLastRowXml(table);
+    // pageBreak dal 2º paragrafo in poi: il 1º resta sotto il titolo del capitolo.
+    sections.push(titolo2Xml(title, paraIndex > 1) + table);
+  };
+
+  deviceNames.forEach(dev => {
+    let bullets = '';
+    groups[dev].forEach(g => {
+      const dirLabel = g.dir==='out' ? 'to' : 'from';
+      const verso = g.dir==='out' ? 'verso' : 'da';
+      const rest = ` [${dirLabel}] — ${g.item.label}: pin ${g.pinSelf} ${verso} ${g.partner} ${g.pinPartner}`;
+      const details = [];
+      if (g.item.modType === 'mov' && g.item.changedFields.length){
+        g.item.changedFields.forEach(f => details.push(`– ${f.col}: ${f.oldVal || '—'} → ${f.newVal || '—'}`));
+      } else if (g.item.modType === 'add' && g.item.extra.length){
+        g.item.extra.forEach(ex => details.push(`– ${ex.label}: ${ex.value || '—'}`));
+      }
+      bullets += bulletParaXml(g.id, rest, details);
+    });
+    makeSection(dev, bullets, collectDtrCounts(groups[dev].map(g => g.item)));
+  });
+
+  if (others.length){
+    let bullets = '';
+    others.sort().forEach(id => {
+      const item = d[id];
+      const rest = ` — ${item.label}: ${item.text.replace(/^[^:]+:\s*/,'')}`;
+      const details = [];
+      if (item.modType === 'mov' && item.changedFields.length){
+        item.changedFields.forEach(f => details.push(`– ${f.col}: ${f.oldVal || '—'} → ${f.newVal || '—'}`));
+      } else if (item.modType === 'add' && item.extra.length){
+        item.extra.forEach(ex => details.push(`– ${ex.label}: ${ex.value || '—'}`));
+      }
+      bullets += bulletParaXml(id, rest, details);
+    });
+    makeSection('Altri cavi', bullets, collectDtrCounts(others.map(id => d[id])));
+  }
+
+  if (potentialOnlyIds.length){
+    let bullets = '';
+    potentialOnlyIds.sort().forEach(id => {
+      const f = d[id].changedFields[0];
+      bullets += bulletParaXml(id, `: Potential ${f.oldVal || '—'} → ${f.newVal || '—'}`, []);
+    });
+    makeSection('Cavi con sola variazione di Potential (non rilevanti)', bullets, []);
+  }
+
+  // Il titolo Titolo2 che apre ogni sezione fa anche da separatore tra le
+  // tabelle: senza un paragrafo in mezzo, Word fonde visivamente due tabelle
+  // adiacenti in una sola.
+  return {
+    sectionsXml: sections.join(''),
+    dtrTotals: dtrOrder.map(code => ({code, qty: dtrSum[code]}))
+  };
 }
 
 document.getElementById('generateWordBtn').addEventListener('click', async () => {
@@ -789,7 +1056,7 @@ document.getElementById('generateWordBtn').addEventListener('click', async () =>
   try {
     const d = lastRender.hasFile1 ? lastRender.d1 : lastRender.d2;
     const sourceName = lastRender.hasFile1 ? lastRender.name1 : lastRender.name2;
-    const sectionsXml = buildDocxSectionsXml(d);
+    const sheetName = lastRender.hasFile1 ? lastRender.sheet1 : lastRender.sheet2;
 
     const arrayBuffer = base64ToArrayBuffer(TEMPLATE_BASE64);
     const zip = await JSZip.loadAsync(arrayBuffer);
@@ -798,7 +1065,21 @@ document.getElementById('generateWordBtn').addEventListener('click', async () =>
     if (!docFile) throw new Error("Il template incorporato non sembra un .docx valido (manca word/document.xml).");
 
     let docXml = await docFile.async('text');
-    docXml = insertIntoChapterByNumber(docXml, WORD_CHAPTER_NUMBER, sectionsXml);
+    const {tableXml, tableStart, tableEnd} = findOperationTableTemplate(docXml, WORD_CHAPTER_NUMBER);
+    const {sectionsXml, dtrTotals} = buildDocxSectionsXml(d, tableXml, sheetName, WORD_CHAPTER_NUMBER);
+    // Sostituisce la tabella del cap. 8 con le sezioni per device (offset alti:
+    // farlo prima non altera gli offset del cap. 3, che viene dopo).
+    docXml = docXml.slice(0, tableStart) + sectionsXml + docXml.slice(tableEnd);
+
+    // Tabella riepilogo materiali al paragrafo 3.1: tutti i DTR trovati, con la
+    // somma totale delle quantità su tutti i paragrafi.
+    if (dtrTotals.length){
+      const mat = findChapterParagraphTable(docXml, WORD_MATERIALS_CHAPTER, WORD_MATERIALS_PARA);
+      if (mat){
+        const filledMat = fillMaterialRowsXml(mat.tableXml, dtrTotals);
+        docXml = docXml.slice(0, mat.tableStart) + filledMat + docXml.slice(mat.tableEnd);
+      }
+    }
     zip.file(docPath, docXml);
 
     const blob = await zip.generateAsync({
@@ -816,7 +1097,7 @@ document.getElementById('generateWordBtn').addEventListener('click', async () =>
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
 
-    status.textContent = 'Documento generato e scaricato. In Word, aggiorna il sommario (tasto destro > Aggiorna campo) per includere i nuovi sottoparagrafi.';
+    status.textContent = 'Documento generato e scaricato.';
   } catch (err) {
     status.classList.add('error');
     status.textContent = 'Errore nella generazione: ' + err.message;
